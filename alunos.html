@@ -60,6 +60,25 @@
     <!-- Main Container: Alunos & Pagamentos -->
     <main class="max-w-6xl mx-auto px-4 py-6 flex-grow w-full space-y-6">
 
+        <!-- Filtro de Data e Intervalo para os Cards de Pagamentos -->
+        <div style="background-color: #262626;" class="p-4 rounded-xl border border-[#6B3A7E]/50 flex flex-wrap items-end gap-3">
+            <div class="flex flex-col gap-1">
+                <label for="stats-exact-date" class="text-xs text-[#D8B4D9]">Data exata (Pagamentos):</label>
+                <input type="date" id="stats-exact-date" onchange="renderAlunosList()" class="text-xs px-2 py-1.5 bg-[#1A1A1A] border border-[#6B3A7E] text-white rounded-lg focus:outline-none focus:ring-1 focus:ring-[#F48FB1]">
+            </div>
+            <div class="flex flex-col gap-1">
+                <label for="stats-start-date" class="text-xs text-[#D8B4D9]">De (intervalo):</label>
+                <input type="date" id="stats-start-date" onchange="renderAlunosList()" class="text-xs px-2 py-1.5 bg-[#1A1A1A] border border-[#6B3A7E] text-white rounded-lg focus:outline-none focus:ring-1 focus:ring-[#F48FB1]">
+            </div>
+            <div class="flex flex-col gap-1">
+                <label for="stats-end-date" class="text-xs text-[#D8B4D9]">Até (intervalo):</label>
+                <input type="date" id="stats-end-date" onchange="renderAlunosList()" class="text-xs px-2 py-1.5 bg-[#1A1A1A] border border-[#6B3A7E] text-white rounded-lg focus:outline-none focus:ring-1 focus:ring-[#F48FB1]">
+            </div>
+            <button type="button" onclick="clearStatsDateFilter()" class="text-xs px-3 py-1.5 rounded-lg bg-[#502064] text-[#D8B4D9] hover:text-white border border-[#6B3A7E] transition">
+                Limpar filtro
+            </button>
+        </div>
+
         <!-- Métricas Financeiras -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div style="background-color: #262626;" class="p-4 rounded-xl border border-[#6B3A7E]">
@@ -355,6 +374,13 @@
             icon.classList.toggle('rotate-180');
         };
 
+        window.clearStatsDateFilter = function() {
+            document.getElementById('stats-exact-date').value = '';
+            document.getElementById('stats-start-date').value = '';
+            document.getElementById('stats-end-date').value = '';
+            renderAlunosList();
+        };
+
         window.clearDateFilter = function() {
             document.getElementById('filter-start-date').value = '';
             document.getElementById('filter-end-date').value = '';
@@ -375,6 +401,45 @@
                 }
             }
             return String(val);
+        }
+
+        function matchDateCriteria(dateStr, exactDate, startDate, endDate) {
+            if (!dateStr) return false;
+            if (exactDate && dateStr !== exactDate) return false;
+            if (startDate && dateStr < startDate) return false;
+            if (endDate && dateStr > endDate) return false;
+            return true;
+        }
+
+        function evaluateStatsRange(data, exactDate, startDate, endDate) {
+            if (!exactDate && !startDate && !endDate) {
+                return { inRange: true, value: data.totalValor };
+            }
+
+            const statusVal = data.status || 'Pendente';
+            const vHora = data.valorHora || 0;
+            const venc = data.vencimentoDate || data.vencimento || '';
+            const pagDate = data.pagamentoDate || (statusVal === 'Pago' ? (data.createdDate || '') : '');
+
+            let matchedAulas = 0;
+            if (data.aulasPresenca && Array.isArray(data.aulasPresenca)) {
+                data.aulasPresenca.forEach(a => {
+                    if (a && matchDateCriteria(a.dataAula, exactDate, startDate, endDate)) {
+                        matchedAulas++;
+                    }
+                });
+            }
+
+            const primaryDate = statusVal === 'Pago' ? (pagDate || venc) : venc;
+            const primaryInRange = matchDateCriteria(primaryDate, exactDate, startDate, endDate) || matchDateCriteria(venc, exactDate, startDate, endDate);
+
+            if (matchedAulas > 0) {
+                return { inRange: true, value: vHora * matchedAulas };
+            }
+            if (primaryInRange) {
+                return { inRange: true, value: data.totalValor };
+            }
+            return { inRange: false, value: 0 };
         }
 
         onSnapshot(query(collection(db, "alunos")), (snapshot) => {
@@ -404,6 +469,10 @@
             const archivedGrid = document.getElementById('archived-alunos-grid');
             const archivedBadge = document.getElementById('archived-alunos-badge');
             const sortBy = document.getElementById('sort-alunos').value;
+
+            const statsExactDate = document.getElementById('stats-exact-date')?.value || '';
+            const statsStartDate = document.getElementById('stats-start-date')?.value || '';
+            const statsEndDate = document.getElementById('stats-end-date')?.value || '';
 
             const startDate = document.getElementById('filter-start-date').value;
             const endDate = document.getElementById('filter-end-date').value;
@@ -449,8 +518,17 @@
                 const vHora = data.valorHora || 0;
                 const sessoesCount = data.horas || 1;
 
-                let effectiveVal = data.totalValor;
-                let isInRange = true;
+                const statsEval = evaluateStatsRange(data, statsExactDate, statsStartDate, statsEndDate);
+
+                if (!isArchived && statsEval.inRange) {
+                    totalPrevisto += statsEval.value;
+                    if (statusVal === 'Pago') totalPago += statsEval.value;
+                    else if (statusVal === 'Pendente') totalPendente += statsEval.value;
+                    else if (statusVal === 'Atrasado') {
+                        totalPendente += statsEval.value;
+                        countAtrasado++;
+                    }
+                }
 
                 if (startDate && endDate) {
                     const venc = data.vencimentoDate || data.vencimento || '';
@@ -462,27 +540,9 @@
                             }
                         });
                     }
-
                     const vencInRange = (venc >= startDate && venc <= endDate);
-
-                    if (matchedAulas > 0) {
-                        effectiveVal = vHora * matchedAulas;
-                        isInRange = true;
-                    } else if (vencInRange) {
-                        effectiveVal = data.totalValor;
-                        isInRange = true;
-                    } else {
-                        isInRange = false;
-                    }
-                }
-
-                if (!isArchived && isInRange) {
-                    totalPrevisto += effectiveVal;
-                    if (statusVal === 'Pago') totalPago += effectiveVal;
-                    else if (statusVal === 'Pendente') totalPendente += effectiveVal;
-                    else if (statusVal === 'Atrasado') {
-                        totalPendente += effectiveVal;
-                        countAtrasado++;
+                    if (matchedAulas === 0 && !vencInRange) {
+                        return;
                     }
                 }
 
