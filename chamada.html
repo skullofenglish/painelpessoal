@@ -77,6 +77,25 @@
             </div>
         </div>
 
+        <!-- Filtro por Data e Intervalo de Datas (Ativos e Arquivados) -->
+        <div style="background-color: #262626;" class="p-4 rounded-xl border border-[#6B3A7E]/50 flex flex-wrap items-end gap-3">
+            <div class="flex flex-col gap-1">
+                <label for="filter-date" class="text-xs text-[#D8B4D9]">Data exata:</label>
+                <input type="date" id="filter-date" onchange="applyDateFilters()" class="text-xs px-2 py-1.5 bg-[#1A1A1A] border border-[#6B3A7E] text-white rounded focus:outline-none focus:ring-1 focus:ring-[#F48FB1]">
+            </div>
+            <div class="flex flex-col gap-1">
+                <label for="filter-date-start" class="text-xs text-[#D8B4D9]">De (intervalo):</label>
+                <input type="date" id="filter-date-start" onchange="applyDateFilters()" class="text-xs px-2 py-1.5 bg-[#1A1A1A] border border-[#6B3A7E] text-white rounded focus:outline-none focus:ring-1 focus:ring-[#F48FB1]">
+            </div>
+            <div class="flex flex-col gap-1">
+                <label for="filter-date-end" class="text-xs text-[#D8B4D9]">Até (intervalo):</label>
+                <input type="date" id="filter-date-end" onchange="applyDateFilters()" class="text-xs px-2 py-1.5 bg-[#1A1A1A] border border-[#6B3A7E] text-white rounded focus:outline-none focus:ring-1 focus:ring-[#F48FB1]">
+            </div>
+            <button type="button" onclick="clearDateFilters()" class="text-xs px-3 py-1.5 rounded bg-[#502064] text-[#D8B4D9] hover:text-white border border-[#6B3A7E] transition">
+                Limpar filtro
+            </button>
+        </div>
+
         <!-- Grade de Chamada de Alunos Ativos -->
         <div id="chamada-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             <p class="text-neutral-400 italic col-span-full">Carregando alunos para chamada...</p>
@@ -124,6 +143,8 @@
         const todayStr = today.toISOString().split('T')[0];
         document.getElementById('current-date-display').innerText = today.toLocaleDateString('pt-BR');
 
+        let latestSnapshotDocs = [];
+
         function formatDateDisplay(val) {
             if (!val) return '';
             if (typeof val === 'string' && val.includes('-')) {
@@ -132,6 +153,42 @@
             }
             return String(val);
         }
+
+        function matchesDateFilter(data, sessoesCount) {
+            const exactDate = document.getElementById('filter-date')?.value || '';
+            const startDate = document.getElementById('filter-date-start')?.value || '';
+            const endDate = document.getElementById('filter-date-end')?.value || '';
+
+            if (!exactDate && !startDate && !endDate) return true;
+
+            const aulas = (data.aulasPresenca || []).slice(0, sessoesCount);
+            const candidateDates = [];
+
+            aulas.forEach((aula) => {
+                if (aula && aula.dataAula) candidateDates.push(aula.dataAula);
+            });
+            if (data.pagamentoDate) candidateDates.push(data.pagamentoDate);
+
+            if (candidateDates.length === 0) return false;
+
+            return candidateDates.some((d) => {
+                if (exactDate && d !== exactDate) return false;
+                if (startDate && d < startDate) return false;
+                if (endDate && d > endDate) return false;
+                return true;
+            });
+        }
+
+        window.applyDateFilters = function() {
+            renderAlunosList(latestSnapshotDocs);
+        };
+
+        window.clearDateFilters = function() {
+            document.getElementById('filter-date').value = '';
+            document.getElementById('filter-date-start').value = '';
+            document.getElementById('filter-date-end').value = '';
+            renderAlunosList(latestSnapshotDocs);
+        };
 
         window.toggleArchivedSection = function() {
             const content = document.getElementById('archived-section-content');
@@ -162,6 +219,10 @@
 
         window.toggleArchiveAluno = async function(id, currentArchivedState) {
             await updateDoc(doc(db, "alunos", id), { archived: !currentArchivedState });
+        };
+
+        window.saveAlunoNotes = async function(alunoId, textareaEl) {
+            await updateDoc(doc(db, "alunos", alunoId), { notes: textareaEl.value });
         };
 
         window.updateAulaStatus = async function(alunoId, totalSessoes, index, currentAulas, selectEl) {
@@ -198,7 +259,7 @@
             await updateDoc(doc(db, "alunos", alunoId), { aulasPresenca: aulasArray });
         };
 
-        onSnapshot(query(collection(db, "alunos")), (snapshot) => {
+        function renderAlunosList(docsList) {
             const grid = document.getElementById('chamada-grid');
             const archivedGrid = document.getElementById('archived-grid');
             const archivedBadge = document.getElementById('archived-badge');
@@ -209,19 +270,21 @@
             let activeCount = 0;
             let archivedCount = 0;
 
-            if (snapshot.empty) {
+            if (!docsList || docsList.length === 0) {
                 grid.innerHTML = `<p class="text-neutral-400 italic col-span-full">Nenhum aluno registado no sistema.</p>`;
                 archivedGrid.innerHTML = `<p class="text-neutral-400 italic text-xs col-span-full">Nenhum aluno arquivado.</p>`;
                 archivedBadge.innerText = '0';
                 return;
             }
 
-            snapshot.forEach((docSnap) => {
-                const data = docSnap.data();
-                const id = docSnap.id;
+            docsList.forEach(({ id, data }) => {
                 const isArchived = data.archived || false;
-
                 const sessoesCount = parseInt(data.horas) || 1;
+
+                if (!matchesDateFilter(data, sessoesCount)) {
+                    return;
+                }
+
                 const statusPag = data.status || 'Pendente';
                 const badgePag = statusPag === 'Pago' ? 'bg-[#502064] text-[#F48FB1] border-[#6B3A7E]' :
                                statusPag === 'Atrasado' ? 'bg-[#6B0F1A] text-rose-200 border-rose-800 animate-pulse' : 'bg-[#33131A] text-[#D8B4D9] border-[#6B3A7E]';
@@ -317,6 +380,14 @@
                                 ${aulasHtml}
                             </div>
 
+                            <div class="mt-3">
+                                <label class="text-[10px] text-[#D8B4D9]/80 block mb-1">Notes</label>
+                                <textarea rows="2"
+                                          placeholder="Anotações do aluno..."
+                                          onchange="saveAlunoNotes('${id}', this)"
+                                          class="w-full text-xs px-2 py-1.5 bg-[#1A1A1A] border border-[#6B3A7E]/60 text-white rounded focus:outline-none focus:ring-1 focus:ring-[#F48FB1]">${data.notes || ''}</textarea>
+                            </div>
+
                             <div class="mt-4 pt-3 border-t border-[#6B3A7E]/40 flex items-center justify-between text-xs">
                                 <div>
                                     <span class="text-neutral-400 block text-[10px]">Status Financeiro:</span>
@@ -350,6 +421,14 @@
             if (archivedCount === 0) {
                 archivedGrid.innerHTML = `<p class="text-neutral-400 italic text-xs col-span-full">Nenhum aluno arquivado.</p>`;
             }
+        }
+
+        onSnapshot(query(collection(db, "alunos")), (snapshot) => {
+            latestSnapshotDocs = snapshot.docs.map((docSnap) => ({
+                id: docSnap.id,
+                data: docSnap.data()
+            }));
+            renderAlunosList(latestSnapshotDocs);
         });
     </script>
 </body>
